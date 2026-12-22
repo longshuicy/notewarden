@@ -41,6 +41,8 @@ class NoteWardenApp(rumps.App):
         self.backend = AppleNotes()
         self._busy = threading.Lock()
         self._dirty = True
+        self._shown: list[str] = []  # ids of the suggestions in the menu
+        self._saved_at = 0.0
         self._last_error = ""
         cfg = config.load()
         self.check_timer = rumps.Timer(self.on_check_timer, cfg.watch_interval_minutes * 60)
@@ -60,17 +62,20 @@ class NoteWardenApp(rumps.App):
     def _check(self):
         with self._busy:
             try:
-                r, pending = runner.run_one(self.backend)
+                runner.run_one(self.backend, tell=runner.notify)
                 self._last_error = ""
-                msg = runner.summary_message(r, pending)
-                if msg:
-                    rumps.notification("NoteWarden", "", msg)
             except Exception as e:
                 self._last_error = redact(str(e))[:120]
                 print(redact(f"check failed: {traceback.format_exc()}"), flush=True)
             self._dirty = True
 
     def on_refresh_timer(self, _):
+        # A check saves after every note: show new suggestions without waiting for it to finish.
+        path = config.state_dir() / "proposals.json"
+        saved_at = path.stat().st_mtime if path.exists() else 0.0
+        if saved_at != self._saved_at:
+            self._saved_at = saved_at
+            self._dirty = self._dirty or [p.id for p in Proposals().pending()] != self._shown
         if self._dirty:
             self._dirty = False
             self.rebuild()
@@ -80,6 +85,7 @@ class NoteWardenApp(rumps.App):
     def rebuild(self):
         props = Proposals()
         pending = props.pending()
+        self._shown = [p.id for p in pending]
         n_secret = len(props.pending("secret"))
         self.title = ("🔐" if n_secret else "🛡") + (f" {len(pending)}" if pending else "")
 
@@ -134,16 +140,8 @@ class NoteWardenApp(rumps.App):
         self.menu.add(rumps.MenuItem("Quit NoteWarden", callback=self.quit))
 
     def _cb(self, fn, arg):
-        def run(_):
-            # Background checks and approvals both write the suggestion list: one at a time.
-            if not self._busy.acquire(blocking=False):
-                rumps.notification("NoteWarden", "", "Checking notes right now. Try again in a moment.")
-                return
-            try:
-                fn(arg)
-            finally:
-                self._busy.release()
-        return run
+        # Fine during a background check: saving merges both sides' changes.
+        return lambda _: fn(arg)
 
     # ---- actions ------------------------------------------------------------------
 
@@ -163,7 +161,7 @@ class NoteWardenApp(rumps.App):
         try:
             res = apply(chosen, self.backend, cfg, state, props, self.ask_password, Ollama(cfg.model))
             if res.messages:
-                rumps.notification("NoteWarden", "", redact(res.messages[0])[:200])
+                runner.notify(redact(res.messages[0])[:200])
         except Exception as e:
             rumps.alert("NoteWarden", redact(str(e))[:300])
         self._dirty = True
@@ -182,7 +180,7 @@ class NoteWardenApp(rumps.App):
     def copy_and_open(self, p):
         runner.copy_to_clipboard(p.detail["title"])
         self.open_note(p.note_id)
-        rumps.notification("NoteWarden", "", "Title copied. Click at the very start of the note, paste, "
+        runner.notify("Title copied. Click at the very start of the note, paste, "
                                              "press Return. NoteWarden notices it on the next check.")
 
     def toggle_pause(self, _):
@@ -194,7 +192,7 @@ class NoteWardenApp(rumps.App):
                        cancel="Cancel") != 1:
             return
         n, problems = organize.undo(batch, self.backend, State())
-        rumps.notification("NoteWarden", "", f"Undid {n} change(s)." + (f" {len(problems)} skipped." if problems
+        runner.notify(f"Undid {n} change(s)." + (f" {len(problems)} skipped." if problems
                                                                         else ""))
         self._dirty = True
 

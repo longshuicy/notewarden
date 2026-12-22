@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import time
 import traceback
+from collections.abc import Callable
 
 from ..core import config
 from ..core.notes_bridge import AppleNotes
@@ -16,7 +17,11 @@ from .watcher import CheckResult, check_once
 
 
 def notify(message: str, title: str = "NoteWarden") -> None:
-    """macOS notification. Callers must never pass note content."""
+    """macOS notification. Callers must never pass note content.
+
+    Through osascript, because rumps.notification only works from an app bundle (we run as plain Python).
+    macOS lists these under "Script Editor".
+    """
     script = f"display notification {_as_str(message)} with title {_as_str(title)}"
     subprocess.run(["osascript", "-e", script], capture_output=True)
 
@@ -51,12 +56,38 @@ def summary_message(r: CheckResult, pending: int) -> str | None:
     return None
 
 
-def run_one(backend=None) -> tuple[CheckResult, int]:
+NOTIFY_EVERY = 10 * 60  # seconds between notifications while a long check is still running
+
+
+class Teller:
+    """Notifies about the first find right away, then at most every NOTIFY_EVERY until the check ends."""
+
+    def __init__(self, tell: Callable[[str], None], clock: Callable[[], float] = time.monotonic):
+        self.tell, self.clock = tell, clock
+        self.told = (0, 0, 0, 0)
+        self.at: float | None = None
+
+    def __call__(self, r: CheckResult, pending: int, done: bool = False) -> None:
+        found = (len(r.new_secrets), len(r.picture_secrets), r.new_manual_titles, r.new_suggestions)
+        if all(a <= b for a, b in zip(found, self.told, strict=True)):
+            return  # nothing new since the last notification
+        if not done and self.at is not None and self.clock() - self.at < NOTIFY_EVERY:
+            return
+        msg = summary_message(r, pending)
+        if msg:
+            self.tell(msg)
+            self.told, self.at = found, self.clock()
+
+
+def run_one(backend=None, tell: Callable[[str], None] | None = None) -> tuple[CheckResult, int]:
+    """One check. `tell` is called with a message when something is found, also while still checking."""
     cfg = config.load()
     backend = backend or AppleNotes()
     llm = Ollama(cfg.model, keep_alive=cfg.keep_alive)
     state, props = State(), Proposals()
-    r = check_once(backend, llm, cfg, state, props)
+    teller = Teller(tell or (lambda msg: None))
+    r = check_once(backend, llm, cfg, state, props, on_note=lambda r: teller(r, len(props.pending())))
+    teller(r, len(props.pending()), done=True)
     return r, len(props.pending())
 
 
@@ -65,10 +96,7 @@ def run_headless() -> None:
         cfg = config.load()
         if not paused():
             try:
-                r, pending = run_one()
-                msg = summary_message(r, pending)
-                if msg:
-                    notify(msg)
+                run_one(tell=notify)
             except Exception:  # keep running; log without content
                 print(redact(f"check failed: {traceback.format_exc()}"), flush=True)
         time.sleep(cfg.watch_interval_minutes * 60)

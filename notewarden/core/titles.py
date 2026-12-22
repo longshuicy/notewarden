@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterable
 
 from .config import Config
-from .models import Note, NoteMeta, NotesBackend
+from .models import Note, NoteMeta, NotesBackend, NotesError, NotesNotAllowed
 from .ollama import Ollama, OllamaError
 from .proposals import Proposal, Proposals, log_undo, new_batch_id, text_hash
 from .redact import redact
@@ -152,9 +152,12 @@ def settle_manual_titles(backend: NotesBackend, props: Proposals) -> int:
     for p in props.pending("manual_title"):
         try:
             note = backend.get_note(p.note_id)
-        except Exception:
-            p.status, p.error = "rejected", "note no longer exists"
-            continue
+        except NotesNotAllowed:
+            raise
+        except NotesError as e:
+            if str(e) == "note not found":
+                p.status, p.error = "rejected", "note no longer exists"
+            continue  # anything else (Notes busy, folder unreadable…): keep the reminder
         if not needs_title(note):
             p.status = "applied"
             done += 1
@@ -194,6 +197,8 @@ def apply_titles(proposals: list[Proposal], backend: NotesBackend, state: State,
                 raise RuntimeError("note now has content that could be damaged by a rewrite")
             title = p.detail["title"]
             meta = prepend_line(backend, p.note_id, heading(title))
+        except NotesNotAllowed:
+            raise  # stop: every suggestion stays waiting
         except Exception as e:
             p.status, p.error = "failed", str(e)[:200]
             continue

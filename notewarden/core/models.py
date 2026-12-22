@@ -50,6 +50,10 @@ class NotesError(Exception):
         return self.message
 
 
+class NotesNotAllowed(NotesError):
+    """macOS doesn't let this program control Notes. Says nothing about any note, so nothing may be concluded."""
+
+
 class NotesBackend(Protocol):
     """Everything NoteWarden is allowed to do with Notes. Implemented by
     notes_bridge.AppleNotes (real) and tests.fake_notes.FakeNotes."""

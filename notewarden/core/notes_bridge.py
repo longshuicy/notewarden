@@ -12,7 +12,7 @@ import subprocess
 from collections.abc import Iterable, Iterator
 from datetime import datetime
 
-from .models import Attachment, Folder, Note, NoteMeta, NotesError
+from .models import Attachment, Folder, Note, NoteMeta, NotesError, NotesNotAllowed
 from .redact import redact
 
 RECENTLY_DELETED = "Recently Deleted"
@@ -22,21 +22,25 @@ const Notes = Application("Notes");
 function iso(d) { try { return d.toISOString(); } catch (e) { return null; } }
 function safe(fn, dflt) { try { return fn(); } catch (e) { return dflt; } }
 
-// Walk every folder of every account, with full "Parent/Child" paths.
+// Walk every folder of every account, with full "Parent/Child" paths. A folder Notes can't get (error
+// -1728) is left out and counted in `unreadable`, so one bad folder doesn't stop everything.
+let unreadable = 0;
 function allFolders() {
   const out = [];
+  unreadable = 0;
   Notes.accounts().forEach(acc => {
     const an = acc.name();
     const all = acc.folders();
     const childIds = new Set();
     all.forEach(f => safe(() => f.folders.id(), []).forEach(id => childIds.add(id)));
     const walk = (f, prefix) => {
-      const name = f.name();
+      let name, id;
+      try { name = f.name(); id = f.id(); } catch (e) { unreadable++; return; }
       const path = prefix ? prefix + "/" + name : name;
-      out.push({ref: f, id: f.id(), name: name, path: path, account: an});
+      out.push({ref: f, id: id, name: name, path: path, account: an});
       safe(() => f.folders(), []).forEach(s => walk(s, path));
     };
-    all.forEach(f => { if (!childIds.has(f.id())) walk(f, ""); });
+    all.forEach(f => { if (!childIds.has(safe(() => f.id(), null))) walk(f, ""); });
   });
   return out;
 }
@@ -125,6 +129,8 @@ class AppleNotes:
         self.timeout = timeout
         # Folders iter_notes couldn't read at all ("path: reason"); the CLI reports them.
         self.skipped: list[str] = []
+        # Folders missing from the last folders() or list_notes() because Notes couldn't open them.
+        self.unreadable_folders = 0
 
     def _run(self, body: str, args: dict | None = None):
         # The body's last expression is its result. It is written straight to stdout through
@@ -147,8 +153,10 @@ class AppleNotes:
                 while err.startswith("Error:"):
                     err = err[len("Error:"):].strip()
             if "-1743" in err or "Not authorized" in err:
-                err = ("NoteWarden is not allowed to control Notes. Open System Settings → "
-                       "Privacy & Security → Automation and allow it for Notes.")
+                raise NotesNotAllowed(
+                    "This app is not allowed to control Notes, so nothing was changed. Open System Settings → "
+                    "Privacy & Security → Automation and allow Notes for the app you ran NoteWarden from "
+                    "(your terminal), or use the NoteWarden menu in the menu bar.")
             raise NotesError(err)
         out = r.stdout.strip()
         if not out:
@@ -162,11 +170,13 @@ class AppleNotes:
 
     def folders(self) -> list[Folder]:
         data = self._run("""
-JSON.stringify(allFolders().map(f => ({
+const fs = allFolders();
+JSON.stringify({unreadable: unreadable, folders: fs.map(f => ({
   id: f.id, name: f.name, path: f.path, account: f.account,
   count: safe(() => f.ref.notes.length, 0), shared: safe(() => f.ref.shared(), false),
-})));""")
-        return [Folder(**d) for d in data]
+}))});""")
+        self.unreadable_folders = data["unreadable"]
+        return [Folder(**d) for d in data["folders"]]
 
     def list_notes(self, since: datetime | None = None) -> list[NoteMeta]:
         data = self._run("""
@@ -189,8 +199,9 @@ allFolders().forEach(f => {
   }
   rows.forEach(m => { if (!since || new Date(m.modified) > since) out.push(m); });
 });
-JSON.stringify(out);""", {"since": since.isoformat() if since else None})
-        return [_meta(d) for d in data]
+JSON.stringify({unreadable: unreadable, notes: out});""", {"since": since.isoformat() if since else None})
+        self.unreadable_folders = data["unreadable"]
+        return [_meta(d) for d in data["notes"]]
 
     def get_note(self, note_id: str) -> Note:
         d = self._run("""
@@ -205,7 +216,9 @@ JSON.stringify(m);""", {"id": note_id})
     def iter_notes(self, ids: Iterable[str] | None = None) -> Iterator[Note]:
         wanted = set(ids) if ids is not None else None
         self.skipped = []
-        for folder in self.folders():
+        folders = self.folders()
+        self.skipped += ["(name unknown): Notes couldn't open it"] * self.unreadable_folders
+        for folder in folders:
             if folder.name == RECENTLY_DELETED or folder.count == 0:
                 continue
             args = {"path": folder.path, "account": folder.account}
@@ -283,6 +296,8 @@ let cur = "";
 for (const p of parts) {
   const next = cur ? cur + "/" + p : p;
   if (!folderByPath(next, an)) {
+    // The missing folder may be the one Notes can't open: creating it could make a duplicate.
+    if (unreadable) throw new Error("Notes can't open one of its folders, so no new folder was created");
     const nf = Notes.Folder({name: p});
     if (cur) folderByPath(cur, an).ref.folders.push(nf); else acc.folders.push(nf);
   }

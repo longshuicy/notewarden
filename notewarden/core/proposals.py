@@ -14,7 +14,7 @@ from pathlib import Path
 from . import config
 from .redact import redact, redact_title
 from .state import now
-from .storage import append_line, read_json, write_json
+from .storage import append_line, file_lock, read_json, write_json
 
 KINDS = ("secret", "move", "title", "manual_title", "new_folder")
 
@@ -44,13 +44,47 @@ class Proposals:
     def __init__(self, path: Path | None = None):
         self.path = path or config.state_dir() / "proposals.json"
         self.items = [Proposal(**d) for d in read_json(self.path, [])]
+        self._base = {p.id: asdict(p) for p in self.items}  # as loaded
 
     def save(self) -> None:
-        # Keep pending ones plus the last 500 finished ones for the log view.
-        done = [p for p in self.items if p.status != "pending"][-500:]
-        pending = [p for p in self.items if p.status == "pending"]
-        self.items = done + pending
-        write_json(self.path, [asdict(p) for p in self.items])
+        """Write our changes, keeping what other NoteWarden processes saved meanwhile (and pick those up)."""
+        with file_lock(self.path):
+            self._merge({d["id"]: d for d in read_json(self.path, [])})
+            # Keep pending ones plus the last 500 finished ones for the log view.
+            done = [p for p in self.items if p.status != "pending"][-500:]
+            pending = [p for p in self.items if p.status == "pending"]
+            self.items = done + pending
+            write_json(self.path, [asdict(p) for p in self.items])
+        self._base = {p.id: asdict(p) for p in self.items}
+
+    def _merge(self, disk: dict[str, dict]) -> None:
+        """Bring in other processes' changes. An answer (approved, dismissed…) always beats "pending".
+
+        Our Proposal objects are updated in place: callers keep references to them across saves.
+        """
+        base, ours = self._base, {p.id for p in self.items}
+        answered = {(d["kind"], d["note_id"]) for i, d in disk.items()
+                    if d["status"] != "pending" and base.get(i, {}).get("status") == "pending"}
+        items = []
+        for p in self.items:
+            was, now_ = base.get(p.id), disk.get(p.id)
+            changed = asdict(p) != was
+            if was is None:
+                if p.status == "pending" and (p.kind, p.note_id) in answered:
+                    continue  # you answered the one this would replace
+            elif now_ is None:
+                if not changed:
+                    continue  # removed by the other process
+            elif not changed or (p.status == was["status"] == "pending" != now_["status"]):
+                vars(p).update(now_)
+            items.append(p)
+        waiting = {(p.kind, p.note_id) for p in items if p.status == "pending"}
+        for i, d in disk.items():
+            if i in ours or d == base.get(i):  # already handled, or we removed it
+                continue
+            if d["status"] != "pending" or (d["kind"], d["note_id"]) not in waiting:
+                items.append(Proposal(**d))
+        self.items = items
 
     def add(self, p: Proposal) -> Proposal | None:
         p.title = redact_title(p.title)

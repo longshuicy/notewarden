@@ -123,8 +123,16 @@ def review_moves(backend: NotesBackend, cfg: Config, state: State, props: Propos
     if approved:
         with ui.progress("Moving notes", len(approved)) as tick:
             res = apply(approved, backend, cfg, state, props, progress=tick)
-        for m in res.messages:
+        _show_result(res.messages, approved)
+
+
+def _show_result(messages: list[str], approved: list[Proposal]) -> None:
+    failed = [p for p in approved if p.status == "failed"]
+    if len(failed) < len(approved):
+        for m in messages:
             ui.ok(m)
+    for p in failed:
+        ui.warn(f"{p.title or '(untitled)'}: not changed ({redact(p.error)[:150]})")
 
 
 def review_titles(backend: NotesBackend, cfg: Config, state: State, props: Proposals) -> None:
@@ -158,8 +166,7 @@ def review_titles(backend: NotesBackend, cfg: Config, state: State, props: Propo
     if approved:
         with ui.progress("Adding titles", len(approved)) as tick:
             res = apply(approved, backend, cfg, state, props, progress=tick)
-        for m in res.messages:
-            ui.ok(m)
+        _show_result(res.messages, approved)
 
 
 def review_manual_titles(backend: NotesBackend, cfg: Config, state: State, props: Proposals) -> None:

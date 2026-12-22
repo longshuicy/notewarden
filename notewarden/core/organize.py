@@ -12,7 +12,7 @@ import yaml
 
 from . import config
 from .config import Config
-from .models import Note, NotesBackend
+from .models import Note, NotesBackend, NotesNotAllowed
 from .ollama import Ollama
 from .proposals import Proposal, Proposals, log_undo, mark_undone, new_batch_id, text_hash, undo_entries
 from .redact import redact, redact_title
@@ -378,12 +378,16 @@ def apply_moves(proposals: list[Proposal], backend: NotesBackend, state: State, 
                 try:
                     backend.ensure_folder(to)
                     made.add(to)
+                except NotesNotAllowed:
+                    raise  # stop: every suggestion stays waiting
                 except Exception as e:
                     p.status, p.error = "failed", str(e)[:200]
                     continue
             group.append(p)
         try:
             results = backend.move_notes([(p.note_id, p.detail["to"]) for p in group])
+        except NotesNotAllowed:
+            raise
         except Exception:  # the whole call failed (timeout…): one note at a time for this group
             results = []
             for p in group:

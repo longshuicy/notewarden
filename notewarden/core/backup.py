@@ -179,6 +179,8 @@ def verify(backend: NotesBackend, dest: Path, res: BackupResult) -> None:
     files = list((dest / "export").rglob("*.html"))
     if len(files) != expected or res.notes != expected:
         res.problems.append(f"expected {expected} notes, backup has {len(files)}")
+    if skipped := getattr(backend, "skipped", []):
+        res.problems.append(f"{len(skipped)} folder(s) could not be read, so their notes are missing")
     if res.raw_copied and not any((dest / "raw").rglob("NoteStore.sqlite")):
         res.problems.append("exact copy is missing NoteStore.sqlite")
     res.verified = not res.problems

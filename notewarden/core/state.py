@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import fcntl
 import os
 from collections.abc import Iterator
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from . import config
 from .models import Detection
-from .storage import read_json, write_json
+from .storage import file_lock, merge_changes, read_json, write_json
 
 
 def now() -> datetime:
@@ -22,11 +23,16 @@ class State:
     def __init__(self, path: Path | None = None):
         self.path = path or config.state_dir() / "state.json"
         self.data = read_json(self.path, {})
+        self._base = copy.deepcopy(self.data)  # as loaded, to tell our changes from another process's
         for k, v in (("notes", {}), ("setup", {}), ("dismissed", [])):
             self.data.setdefault(k, v)
 
     def save(self) -> None:
-        write_json(self.path, self.data)
+        """Write our changes, keeping what other NoteWarden processes saved meanwhile (and pick those up)."""
+        with file_lock(self.path):
+            self.data = merge_changes(self._base, self.data, read_json(self.path, {}))
+            write_json(self.path, self.data)
+        self._base = copy.deepcopy(self.data)
 
     # ---- per-note metadata --------------------------------------------------
 
@@ -61,6 +67,14 @@ class State:
 
     def seen(self, note_id: str, modified: datetime) -> None:
         self.note(note_id)["seen"] = modified.isoformat()
+
+    def watched(self, note_id: str, modified: datetime) -> None:
+        """The watcher finished this note as it was at `modified`; don't check it again until it changes."""
+        self.note(note_id)["watched"] = modified.isoformat()
+
+    def is_watched(self, note_id: str, modified: datetime) -> bool:
+        v = self.data["notes"].get(note_id, {}).get("watched")
+        return bool(v) and datetime.fromisoformat(v) >= modified
 
     # ---- suggestions the user dismissed ------------------------------------
 

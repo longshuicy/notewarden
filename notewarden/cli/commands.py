@@ -171,6 +171,7 @@ def cmd_scan(ctx: Ctx, locked_only: bool = False, rescan: bool = False) -> None:
                          f"(`notewarden scan --rescan` to redo all).")
     with ui.progress("Scanning", len(todo)) as tick:
         rep = guard.scan(ctx.backend.iter_notes(todo), ctx.llm, ctx.cfg, ctx.state, ctx.props, tick)
+    warn_skipped(ctx)
     ctx.state.mark_step("scan")
     ctx.state.save()
     ui.console.print()

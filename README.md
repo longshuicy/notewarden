@@ -129,7 +129,10 @@ It also helps to keep your `.kdbx` file outside iCloud Drive, for example in `~/
 
 ### Permissions macOS asks for
 
-- **Automation → Notes** (required): lets NoteWarden read notes and make the changes you approve.
+- **Automation → Notes** (required): lets NoteWarden read notes and make the changes you approve. macOS
+  grants it per app, so allow it for each terminal you run `notewarden` from. Without it nothing changes and
+  your suggestions stay waiting. It covers everything run from that app, not just NoteWarden.
+- **Notifications → Script Editor**: Watch mode's notifications come under that name.
 - **Full Disk Access** (optional): only for the exact copy of the Notes database in the backup.
 
 ## Known limits
@@ -137,7 +140,12 @@ It also helps to keep your `.kdbx` file outside iCloud Drive, for example in `~/
 - Scripts can't safely rewrite every kind of note. If a note has content that might be damaged,
   NoteWarden suggests a title for you to paste in yourself.
 - Scans, PDFs and drawings inside notes can't be read.
-- On a Mac with a notch, a crowded menu bar can hide the icon. `notewarden review` shows the same suggestions.
+- On a Mac with a notch, a crowded menu bar can hide the icon. Hide an icon you don't need (System Settings →
+  Control Center), then hold ⌘ and drag 🛡 to the right. `notewarden review` shows the same suggestions.
+- Watch mode checks new *and edited* notes, newest first, and saves suggestions after each note. After a long
+  gap the first check can take a while; `watch.log` says how many notes it has to go through.
+- If Notes can't open a folder, NoteWarden skips it and carries on. Notes in it aren't checked, and a backup
+  that had to skip a folder doesn't count as verified.
 
 ## Development
 

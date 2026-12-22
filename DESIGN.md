@@ -300,7 +300,12 @@ Every few minutes (default 5, configurable), it lists notes whose modification d
 than the last check, skipping:
 - notes edited in the last 2 minutes (you're probably still typing),
 - NoteWarden's own edits (it records the modification date it produced),
-- locked, shared, and `keep_as_is` notes.
+- locked, shared, and `keep_as_is` notes,
+- folders Notes can't open (error -1728): counted in `watch.log`, and the rest is still checked.
+
+Newest notes go first, and progress is saved after each one: suggestions show up while a check is
+still running, and a check that stops part way carries on where it was. A changed note that can't be
+read is retried for an hour.
 
 For each changed note:
 
@@ -342,13 +347,20 @@ show a secret.
 - Optional **daily digest** instead of live badges ("You have 6 suggestions"), and quiet hours.
 - Menu also has: Pause watching · Run doctor · Open log · Undo last batch.
 
-Notifications never include note content — only "1 note may contain a secret".
+Notifications never include note content — only "1 note may contain a secret". The first find notifies
+right away, then at most every 10 minutes until the check ends. They go through `osascript` (listed
+under Script Editor), because `rumps.notification` only works from an app bundle.
+
+Without Automation permission for Notes, approving stops with an explanation and every suggestion stays
+waiting. A title reminder is dropped only when Notes says the note is gone.
 
 ### Resource use
 
 - Text model loaded on demand; Ollama unloads it after idle (`keep_alive` set short).
 - Vision work only on AC power and when idle.
 - A lock file prevents the CLI and the watcher from writing at the same time.
+- Saving suggestions and state merges with what other NoteWarden processes saved, so answers you give during
+  a check are kept.
 
 ---
 

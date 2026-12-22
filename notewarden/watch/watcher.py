@@ -5,13 +5,14 @@ Never changes a note. It only adds proposals, which the user approves in the men
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from ..core import guard, organize, titles
 from ..core import vision as pictures
 from ..core.config import Config
-from ..core.models import NotesBackend
+from ..core.models import Note, NotesBackend, NotesError
 from ..core.ollama import Ollama
 from ..core.proposals import Proposal, Proposals
 from ..core.state import State, now
@@ -36,6 +37,9 @@ NEW_FOLDER_SCHEMA = {"type": "object", "properties": {"folder": {"type": "string
                      "required": ["folder", "confidence"]}
 
 
+RETRY_UNREADABLE = timedelta(hours=1)  # keep retrying a changed note that can't be read for this long
+
+
 @dataclass
 class CheckResult:
     changed: int = 0
@@ -48,7 +52,9 @@ class CheckResult:
 
 
 def check_once(backend: NotesBackend, llm: Ollama, cfg: Config, state: State, props: Proposals,
-               at: datetime | None = None, vision: Ollama | None = None) -> CheckResult:
+               at: datetime | None = None, vision: Ollama | None = None,
+               on_note: Callable[[CheckResult], None] | None = None) -> CheckResult:
+    """`on_note` gets the result so far after each note (already saved)."""
     at = at or now()
     res = CheckResult()
     since = state.last_check
@@ -59,72 +65,117 @@ def check_once(backend: NotesBackend, llm: Ollama, cfg: Config, state: State, pr
         return res
 
     structure = organize.load_structure()
-    examples: dict | None = None  # titles already filed per folder; loaded once, only if needed
     cutoff = at - timedelta(minutes=cfg.watch_settle_minutes)
     next_check = at
-    before = len(props.pending())
+    before = {p.id for p in props.pending()}
     if vision is None:
         vision = pictures.picture_reader(cfg)
-    reminders = {p.note_id for p in props.pending("manual_title")}
 
-    for meta in backend.list_notes(since=since):
+    changed = backend.list_notes(since=since)
+    if n := getattr(backend, "unreadable_folders", 0):
+        print(f"{n} folder(s) skipped: Notes couldn't open them.", flush=True)
+    # Newest first: a note you just added doesn't wait behind a backlog.
+    changed.sort(key=lambda m: m.modified, reverse=True)
+    todo = []
+    for meta in changed:
         res.changed += 1
-        if state.is_own_edit(meta.id, meta.modified):
+        if state.is_own_edit(meta.id, meta.modified) or state.is_watched(meta.id, meta.modified):
             continue
         if meta.modified > cutoff:  # still being edited; look again next time
             res.skipped_settling += 1
             next_check = min(next_check, meta.modified - timedelta(seconds=1))
             continue
-        if meta.locked:
+        if meta.locked or any(meta.folder == f or meta.folder.startswith(f + "/") for f in cfg.exclude_folders):
             continue
-        if any(meta.folder == f or meta.folder.startswith(f + "/") for f in cfg.exclude_folders):
+        todo.append(meta)
+    if todo:
+        print(f"{at:%Y-%m-%d %H:%M} UTC: checking {len(todo)} new or changed note(s).", flush=True)
+
+    ctx = _Check(backend, llm, vision, cfg, state, props, res, structure)
+    for meta in todo:
+        try:
+            note = backend.get_note(meta.id)
+        except NotesError:  # deleted or moved since the list was read, or Notes can't open it right now
+            if at - meta.modified < RETRY_UNREADABLE:
+                next_check = min(next_check, meta.modified - timedelta(seconds=1))
             continue
-        note = backend.get_note(meta.id)
-        if note.id in reminders and not titles.needs_title(note):
+        if state.is_own_edit(note.id, note.modified):  # you approved a change to it during this check
+            continue
+        if ctx.check(note):
+            state.watched(note.id, note.modified)
+        # Save after every note: suggestions show up right away, and a check that stops part way
+        # carries on where it was.
+        state.save()
+        props.save()
+        res.new_suggestions = len({p.id for p in props.pending()} - before)
+        if on_note:
+            on_note(res)
+
+    state.last_check = next_check
+    state.save()
+    props.save()
+    res.new_suggestions = len({p.id for p in props.pending()} - before)
+    return res
+
+
+@dataclass
+class _Check:
+    """What one check needs to look at a note."""
+
+    backend: NotesBackend
+    llm: Ollama
+    vision: Ollama | None
+    cfg: Config
+    state: State
+    props: Proposals
+    res: CheckResult
+    structure: organize.Structure
+    examples: dict | None = None  # titles already filed per folder; loaded once, only if needed
+
+    def check(self, note: Note) -> bool:
+        """Look at one note and add suggestions. False if the model gave no usable answer."""
+        llm, cfg, state, props, res = self.llm, self.cfg, self.state, self.props, self.res
+        if not titles.needs_title(note):
             for p in props.pending("manual_title"):
                 if p.note_id == note.id:
                     p.status = "applied"  # you added the title
-        has_pictures = vision is not None and bool(pictures.readable_images(note.body))
+        has_pictures = self.vision is not None and bool(pictures.readable_images(note.body))
         if not html_to_text(note.body).strip() and not has_pictures:
-            continue
+            return True
         res.checked += 1
 
         was_flagged = note.id in state.flagged()
         det = guard.scan_note(note, llm, cfg.model_check)
         if det.source == "unchecked":
-            continue  # model gave no usable answer; no suggestions for this note this round
+            return False  # no suggestions for this note this round
         if guard.record(note, det, state, props):
             if not was_flagged:
                 res.new_secrets.append(note.title)
-            continue  # no filing/title suggestions for a note that still holds a secret
+            return True  # no filing/title suggestions for a note that still holds a secret
         state.seen(note.id, note.modified)
         if note.shared:
-            continue
+            return True
 
         # A note that is mostly pictures: read them once, for both the folder and the title.
         extra = ""
         if has_pictures and pictures.mostly_pictures(note.body):
-            reading = pictures.read_pictures(note.body, vision, llm, cfg.model_check)
+            reading = pictures.read_pictures(note.body, self.vision, llm, cfg.model_check)
             if reading.has_secret:
                 res.picture_secrets.append(note.title)
-                continue  # never build anything from a picture that may show a secret
+                return True  # never build anything from a picture that may show a secret
             extra = reading.text
 
+        structure = self.structure
         if structure.accepted and structure.folders and not structure.is_kept(note.folder):
-            if examples is None:
-                examples = organize.folder_examples(backend.list_notes(), structure)
-            folder, _ = organize.suggest_move(note, structure, llm, cfg, state, props, examples=examples,
+            if self.examples is None:
+                self.examples = organize.folder_examples(self.backend.list_notes(), structure)
+            folder, _ = organize.suggest_move(note, structure, llm, cfg, state, props, examples=self.examples,
                                               extra_text=extra)
             if folder is None:
                 _track_unfiled(note.id, note.title, structure, llm, state, props)
         if titles.needs_title(note) and not any(p.note_id == note.id for p in props.pending("manual_title")):
-            _suggest_title(note, backend, llm, extra, cfg, state, props, res)
-
-    state.last_check = next_check
-    state.save()
-    props.save()
-    res.new_suggestions = max(0, len(props.pending()) - before)
-    return res
+            _suggest_title(note, self.backend, llm, extra, cfg, state, props, res)
+        return True
 
 
 def _suggest_title(note, backend: NotesBackend, llm: Ollama, extra: str, cfg: Config, state: State,
