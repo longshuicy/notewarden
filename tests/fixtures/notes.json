@@ -1,0 +1,32 @@
+{
+  "_comment": "FAKE notes with FAKE secrets. Every key and password here is made up.",
+  "accounts": ["iCloud"],
+  "folders": ["Notes", "Work", "Work/Meetings", "Random", "Journal", "Recently Deleted"],
+  "notes": [
+    {"id": "n1", "folder": "Notes", "modified": "2026-11-01T10:00:00+00:00",
+     "body": "<div><h1>Pasta carbonara</h1></div><div>200g spaghetti, 2 eggs, pecorino, guanciale.</div>"},
+    {"id": "n2", "folder": "Random", "modified": "2026-11-02T10:00:00+00:00",
+     "body": "<div>Deploy keys</div><div>github token: ghp_Zq8wE3rT5yU7iO9pA1sD2fG4hJ6kL8zX0cV2</div>"},
+    {"id": "n3", "folder": "Notes", "modified": "2026-11-03T10:00:00+00:00",
+     "body": "<div>Bank stuff</div><div>Online banking password: Tr0ub4dor&amp;3-fake</div><div>user: jdoe</div>"},
+    {"id": "n4", "folder": "Random", "modified": "2026-11-04T10:00:00+00:00",
+     "body": "<div>Garage</div><div>The door code for the garage is 4821, back door is 9910.</div>"},
+    {"id": "n5", "folder": "Work/Meetings", "modified": "2026-11-05T10:00:00+00:00",
+     "body": "<div>Standup 11/5</div><div>Discussed Q4 roadmap. Alice owns the migration.</div>"},
+    {"id": "n6", "folder": "Notes", "modified": "2026-11-06T10:00:00+00:00",
+     "body": "<div>New Note</div><div>call plumber about kitchen sink leak, quote was $240</div>"},
+    {"id": "n7", "folder": "Random", "modified": "2026-11-07T10:00:00+00:00",
+     "body": "<div>Trip to Kyoto</div><div>Day 1: Fushimi Inari. Day 2: Arashiyama bamboo grove.</div>"},
+    {"id": "n8", "folder": "Notes", "modified": "2026-11-08T10:00:00+00:00", "locked": true,
+     "body": "<div>Locked note</div><div>(scripts cannot read this)</div>"},
+    {"id": "n9", "folder": "Work", "modified": "2026-11-09T10:00:00+00:00", "shared": true,
+     "body": "<div>Team wiki links</div><div>Shared with the team.</div>"},
+    {"id": "n10", "folder": "Journal", "modified": "2026-11-10T10:00:00+00:00",
+     "body": "<div>Dec 1</div><div>Quiet day. Went for a run.</div>"},
+    {"id": "n11", "folder": "Random", "modified": "2026-11-11T10:00:00+00:00",
+     "body": "<div><img src=\"x-coredata://fake/image1\"></div><div>photo of router label</div>",
+     "attachments": [{"id": "a1", "name": "IMG_0001.jpeg"}]},
+    {"id": "n12", "folder": "Recently Deleted", "modified": "2026-11-12T10:00:00+00:00",
+     "body": "<div>Old note</div><div>deleted already</div>"}
+  ]
+}

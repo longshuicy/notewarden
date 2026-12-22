@@ -1,0 +1,209 @@
+"""Menu-bar app for Watch mode (rumps). Shows suggestions; nothing changes until you approve."""
+
+from __future__ import annotations
+
+import subprocess
+import threading
+import traceback
+
+import rumps
+
+from ..core import config, organize, titles
+from ..core.apply import apply, reject
+from ..core.notes_bridge import AppleNotes
+from ..core.ollama import Ollama
+from ..core.proposals import Proposals, batches
+from ..core.redact import redact
+from ..core.state import State
+from . import runner
+
+MAX_PER_SECTION = 15
+SECTIONS = [("secret", "🔐 Possible secrets"), ("move", "📁 Filing"), ("title", "🏷 Titles"),
+            ("manual_title", "✍️ Add a title yourself"), ("new_folder", "➕ New folders")]
+
+
+def _label(p) -> str:
+    if p.kind == "secret":
+        return f"{p.title}  ({', '.join(p.detail.get('types', []))}, {p.confidence})"
+    if p.kind == "move":
+        return f"{p.title}  →  {p.detail['to']}"
+    if p.kind == "title":
+        return f"{p.title or '(untitled)'}  →  “{p.detail['title']}”"
+    if p.kind == "manual_title":
+        idea = f"“{p.detail['title']}”" if p.detail.get("title") else "(no suggestion)"
+        return f"{p.title or '(untitled)'}  →  {idea}  — has {titles.reasons_text(p.detail.get('reasons', []))}"
+    return p.title
+
+
+class NoteWardenApp(rumps.App):
+    def __init__(self):
+        super().__init__("NoteWarden", title="🛡", quit_button=None)
+        self.backend = AppleNotes()
+        self._busy = threading.Lock()
+        self._dirty = True
+        self._last_error = ""
+        cfg = config.load()
+        self.check_timer = rumps.Timer(self.on_check_timer, cfg.watch_interval_minutes * 60)
+        self.refresh_timer = rumps.Timer(self.on_refresh_timer, 2)
+        self.check_timer.start()
+        self.refresh_timer.start()
+        self.rebuild()
+        self.on_check_timer(None)
+
+    # ---- background checks ----------------------------------------------------
+
+    def on_check_timer(self, _):
+        if runner.paused() or self._busy.locked():
+            return
+        threading.Thread(target=self._check, daemon=True).start()
+
+    def _check(self):
+        with self._busy:
+            try:
+                r, pending = runner.run_one(self.backend)
+                self._last_error = ""
+                msg = runner.summary_message(r, pending)
+                if msg:
+                    rumps.notification("NoteWarden", "", msg)
+            except Exception as e:
+                self._last_error = redact(str(e))[:120]
+                print(redact(f"check failed: {traceback.format_exc()}"), flush=True)
+            self._dirty = True
+
+    def on_refresh_timer(self, _):
+        if self._dirty:
+            self._dirty = False
+            self.rebuild()
+
+    # ---- menu -------------------------------------------------------------------
+
+    def rebuild(self):
+        props = Proposals()
+        pending = props.pending()
+        n_secret = len(props.pending("secret"))
+        self.title = ("🔐" if n_secret else "🛡") + (f" {len(pending)}" if pending else "")
+
+        self.menu.clear()
+        if runner.paused():
+            self.menu.add(rumps.MenuItem("Paused", callback=None))
+        if self._last_error:
+            self.menu.add(rumps.MenuItem(f"⚠️ {self._last_error}", callback=None))
+        if not pending:
+            self.menu.add(rumps.MenuItem("All tidy — nothing to review", callback=None))
+
+        for kind, heading in SECTIONS:
+            items = props.pending(kind)
+            if not items:
+                continue
+            self.menu.add(rumps.separator)
+            self.menu.add(rumps.MenuItem(f"{heading} ({len(items)})", callback=None))
+            for p in items[:MAX_PER_SECTION]:
+                item = rumps.MenuItem(_label(p))
+                if kind == "manual_title":
+                    if p.detail.get("title"):
+                        item.add(rumps.MenuItem("Copy title and open the note",
+                                                callback=self._cb(self.copy_and_open, p)))
+                    else:
+                        item.add(rumps.MenuItem("Open in Notes", callback=self._cb(self.open_note, p.note_id)))
+                    item.add(rumps.MenuItem("Done — I added a title", callback=self._cb(self.approve, [p.id])))
+                    item.add(rumps.MenuItem("Don't remind me", callback=self._cb(self.dismiss, [p.id])))
+                    self.menu.add(item)
+                    continue
+                item.add(rumps.MenuItem("Approve", callback=self._cb(self.approve, [p.id])))
+                item.add(rumps.MenuItem("Dismiss", callback=self._cb(self.dismiss, [p.id])))
+                if p.note_id != "-":
+                    item.add(rumps.MenuItem("Open in Notes", callback=self._cb(self.open_note, p.note_id)))
+                self.menu.add(item)
+            if len(items) > MAX_PER_SECTION:
+                self.menu.add(rumps.MenuItem(f"…and {len(items) - MAX_PER_SECTION} more (notewarden review)",
+                                             callback=None))
+            if kind in ("move", "title") and len(items) > 1:
+                self.menu.add(rumps.MenuItem(f"Approve all {len(items)}",
+                                             callback=self._cb(self.approve, [p.id for p in items])))
+
+        self.menu.add(rumps.separator)
+        self.menu.add(rumps.MenuItem("Check now", callback=self.on_check_timer))
+        self.menu.add(rumps.MenuItem("Resume watching" if runner.paused() else "Pause watching",
+                                     callback=self.toggle_pause))
+        undoable = [b for b in batches() if not b["undone"] and b["count"] and "secret" not in b["kinds"]]
+        if undoable:
+            b = undoable[0]
+            self.menu.add(rumps.MenuItem(f"Undo last batch ({b['count']} change{'s' if b['count'] != 1 else ''})",
+                                         callback=self._cb(self.undo, b["batch"])))
+        self.menu.add(rumps.MenuItem("Open log folder", callback=self.open_logs))
+        self.menu.add(rumps.MenuItem("Quit NoteWarden", callback=self.quit))
+
+    def _cb(self, fn, arg):
+        def run(_):
+            # Background checks and approvals both write the suggestion list: one at a time.
+            if not self._busy.acquire(blocking=False):
+                rumps.notification("NoteWarden", "", "Checking notes right now. Try again in a moment.")
+                return
+            try:
+                fn(arg)
+            finally:
+                self._busy.release()
+        return run
+
+    # ---- actions ------------------------------------------------------------------
+
+    def ask_password(self) -> str | None:
+        w = rumps.Window(message="Enter your KeePassXC master password. It is used once and not stored.",
+                         title="NoteWarden — move secrets to KeePassXC", default_text="", ok="Move",
+                         cancel="Cancel", dimensions=(260, 24), secure=True)
+        r = w.run()
+        return r.text if r.clicked else None
+
+    def approve(self, ids: list[str]):
+        cfg, state, props = config.load(), State(), Proposals()
+        chosen = [p for p in props.pending() if p.id in ids]
+        if any(p.kind == "secret" for p in chosen) and not cfg.keepass_db:
+            rumps.alert("NoteWarden", "Set your KeePassXC database first: run `notewarden setup` in Terminal.")
+            return
+        try:
+            res = apply(chosen, self.backend, cfg, state, props, self.ask_password, Ollama(cfg.model))
+            if res.messages:
+                rumps.notification("NoteWarden", "", redact(res.messages[0])[:200])
+        except Exception as e:
+            rumps.alert("NoteWarden", redact(str(e))[:300])
+        self._dirty = True
+
+    def dismiss(self, ids: list[str]):
+        state, props = State(), Proposals()
+        reject([p for p in props.pending() if p.id in ids], state, props)
+        self._dirty = True
+
+    def open_note(self, note_id: str):
+        try:
+            self.backend.show_note(note_id)
+        except Exception as e:
+            rumps.alert("NoteWarden", redact(str(e))[:200])
+
+    def copy_and_open(self, p):
+        runner.copy_to_clipboard(p.detail["title"])
+        self.open_note(p.note_id)
+        rumps.notification("NoteWarden", "", "Title copied. Click at the very start of the note, paste, "
+                                             "press Return. NoteWarden notices it on the next check.")
+
+    def toggle_pause(self, _):
+        runner.set_paused(not runner.paused())
+        self._dirty = True
+
+    def undo(self, batch: str):
+        if rumps.alert("Undo last batch?", "Notes will be moved back / added titles removed.", ok="Undo",
+                       cancel="Cancel") != 1:
+            return
+        n, problems = organize.undo(batch, self.backend, State())
+        rumps.notification("NoteWarden", "", f"Undid {n} change(s)." + (f" {len(problems)} skipped." if problems
+                                                                        else ""))
+        self._dirty = True
+
+    def open_logs(self, _):
+        subprocess.run(["open", str(config.state_dir())])
+
+    def quit(self, _):
+        rumps.quit_application()
+
+
+def run_menubar() -> None:
+    NoteWardenApp().run()

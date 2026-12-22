@@ -1,0 +1,53 @@
+[project]
+name = "notewarden"
+version = "0.1.0"
+description = "Keep Apple Notes tidy and free of secrets, with a local Ollama model."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Chen Wang" }]
+requires-python = ">=3.11"
+dependencies = [
+    "rich>=13.7",
+    "pykeepass>=4.1",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Menu-bar app for Watch mode. Installs PyObjC, so it is optional.
+menubar = [
+    "rumps>=0.4",
+]
+# Apple's built-in Vision framework (on-device text reading and photo labels) for picture notes.
+vision = [
+    "pyobjc-framework-Vision>=10",
+]
+
+[project.scripts]
+notewarden = "notewarden.cli.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["notewarden"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: touches the real Notes app; runs only when NOTEWARDEN_LIVE_TESTS=1",
+]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["prototype"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
