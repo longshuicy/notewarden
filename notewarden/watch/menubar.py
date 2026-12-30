@@ -7,6 +7,7 @@ import threading
 import traceback
 
 import rumps
+from AppKit import NSImage
 
 from ..core import config, organize, titles
 from ..core.apply import apply, reject
@@ -20,6 +21,18 @@ from . import runner
 MAX_PER_SECTION = 15
 SECTIONS = [("secret", "🔐 Possible secrets"), ("move", "📁 Filing"), ("title", "🏷 Titles"),
             ("manual_title", "✍️ Add a title yourself"), ("new_folder", "➕ New folders")]
+
+
+# SF Symbols for the menu bar: normal, and when possible secrets are waiting.
+ICON, ICON_SECRET = "shield.lefthalf.filled", "exclamationmark.shield.fill"
+
+
+def _symbol(name: str):
+    """A one-color menu-bar image. As a "template", macOS draws it white or black to match the bar."""
+    image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, "NoteWarden")
+    if image is not None:
+        image.setTemplate_(True)
+    return image
 
 
 def _label(p) -> str:
@@ -37,7 +50,7 @@ def _label(p) -> str:
 
 class NoteWardenApp(rumps.App):
     def __init__(self):
-        super().__init__("NoteWarden", title="🛡", quit_button=None)
+        super().__init__("NoteWarden", quit_button=None)
         self.backend = AppleNotes()
         self._busy = threading.Lock()
         self._dirty = True
@@ -87,7 +100,8 @@ class NoteWardenApp(rumps.App):
         pending = props.pending()
         self._shown = [p.id for p in pending]
         n_secret = len(props.pending("secret"))
-        self.title = ("🔐" if n_secret else "🛡") + (f" {len(pending)}" if pending else "")
+        self._set_symbol(ICON_SECRET if n_secret else ICON)
+        self.title = f" {len(pending)}" if pending else ""
 
         self.menu.clear()
         if runner.paused():
@@ -138,6 +152,12 @@ class NoteWardenApp(rumps.App):
                                          callback=self._cb(self.undo, b["batch"])))
         self.menu.add(rumps.MenuItem("Open log folder", callback=self.open_logs))
         self.menu.add(rumps.MenuItem("Quit NoteWarden", callback=self.quit))
+
+    def _set_symbol(self, name: str):
+        # rumps' own `icon` only takes image files, so set the image it hands to the status bar.
+        self._icon_nsimage = _symbol(name)
+        if hasattr(self, "_nsapp"):  # exists once the app is running
+            self._nsapp.setStatusBarIcon()
 
     def _cb(self, fn, arg):
         # Fine during a background check: saving merges both sides' changes.

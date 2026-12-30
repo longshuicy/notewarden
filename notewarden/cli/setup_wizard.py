@@ -63,8 +63,8 @@ def _step_titles(ctx: c.Ctx) -> bool:
 def _step_watch(ctx: c.Ctx) -> bool:
     from ..watch import launchagent
 
-    ui.explain("Watch mode runs in the background (menu bar 🛡). Every few minutes it checks new or changed\n"
-               "notes with your local model and suggests fixes. Nothing changes until you approve.")
+    ui.explain("Watch mode runs in the background (shield icon in the menu bar). Every few minutes it checks\n"
+               "new or changed notes with your local model and suggests fixes. Nothing changes until you approve.")
     if ui.ask("Turn on Watch mode now?"):
         try:
             import rumps  # noqa: F401

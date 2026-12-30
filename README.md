@@ -141,7 +141,7 @@ It also helps to keep your `.kdbx` file outside iCloud Drive, for example in `~/
   NoteWarden suggests a title for you to paste in yourself.
 - Scans, PDFs and drawings inside notes can't be read.
 - On a Mac with a notch, a crowded menu bar can hide the icon. Hide an icon you don't need (System Settings →
-  Control Center), then hold ⌘ and drag 🛡 to the right. `notewarden review` shows the same suggestions.
+  Control Center), then hold ⌘ and drag the shield icon to the right. `notewarden review` shows the same suggestions.
 - Watch mode checks new *and edited* notes, newest first, and saves suggestions after each note. After a long
   gap the first check can take a while; `watch.log` says how many notes it has to go through.
 - If Notes can't open a folder, NoteWarden skips it and carries on. Notes in it aren't checked, and a backup
